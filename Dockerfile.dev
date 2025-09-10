@@ -1,0 +1,26 @@
+# Development image for Laravel
+FROM php:8.2-fpm
+
+# Install system dependencies
+RUN apt-get update -y && apt-get install -y --no-install-recommends \
+    git curl unzip libpq-dev libzip-dev \
+    && docker-php-ext-install pdo_pgsql zip bcmath \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install Composer
+COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
+
+# Install Node.js + npm (via NodeSource)
+RUN curl -fsSL https://deb.nodesource.com/setup_20.x | bash - \
+    && apt-get install -y --no-install-recommends nodejs \
+    && npm install -g npm \
+    && rm -rf /var/lib/apt/lists/*
+
+# (Optional) Install extra tools for dev
+RUN apt-get update -y && apt-get install -y nano procps
+
+# Set working directory
+WORKDIR /var/www/html
+
+# Entrypoint (PHP-FPM will start, but dev users typically run artisan/npm manually)
+CMD ["php-fpm"]

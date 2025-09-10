@@ -1,0 +1,7 @@
+:80 {
+    root * /var/www/html/public
+    php_fastcgi app:9000
+    try_files {path} {path}/ /index.php?{query}
+    file_server
+}
+

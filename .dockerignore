@@ -1,0 +1,39 @@
+# Dependencies
+/vendor
+/node_modules
+
+# Build artifacts
+/public/hot
+/public/storage
+/public/build
+/storage/*.key
+/storage/framework/cache/*
+/storage/framework/sessions/*
+/storage/framework/views/*
+/storage/logs/*
+
+# Environment files
+.env
+.env.*.local
+
+# Version control
+.git
+.gitignore
+.gitattributes
+
+# IDE/editor stuff
+.idea
+.vscode
+*.swp
+*.swo
+*.DS_Store
+Thumbs.db
+*.bak
+*~
+
+# Docker artifacts
+Dockerfile*
+docker-compose*.yml
+
+# Caches
+.npm
