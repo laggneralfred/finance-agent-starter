@@ -9,29 +9,29 @@
 
     <div class="py-8">
         <div class="max-w-7xl mx-auto sm:px-6 lg:px-8 space-y-8">
-            
+
             {{-- Account Overview --}}
             <div class="bg-white shadow-sm rounded-lg p-6">
                 <h3 class="text-lg font-semibold mb-4">Account Overview</h3>
                 <dl class="grid grid-cols-2 gap-x-6 gap-y-4 text-sm text-gray-700">
                     <div>
                         <dt class="font-medium">Total Equity</dt>
-                        <dd>${{ number_format($account['equity'] ?? 0, 2) }}</dd>
+                        <dd>${{ number_format($portfolio['account']['equity'] ?? 0, 2) }}</dd>
                     </div>
                     <div>
                         <dt class="font-medium">Cash Available</dt>
-                        <dd>${{ number_format($account['cash'] ?? 0, 2) }}</dd>
+                        <dd>${{ number_format($portfolio['account']['cash'] ?? 0, 2) }}</dd>
                     </div>
                     <div>
                         <dt class="font-medium">Monthly Income Forecast</dt>
                         <dd>
-                            ${{ number_format($income['monthly_income'] ?? 0, 0) }}
-                            <span class="text-gray-500">(target: {{ $goals['monthly_income_target'] ?? 0 }}–{{ $goals['monthly_income_upper'] ?? 0 }})</span>
+                            ${{ number_format($portfolio['account']['monthly_income'] ?? 0, 0) }}
+                            <span class="text-gray-500">(target: 1500–1600)</span>
                         </dd>
                     </div>
                     <div>
                         <dt class="font-medium">Annual Income Forecast</dt>
-                        <dd>${{ number_format($income['annual_income'] ?? 0, 0) }}</dd>
+                        <dd>${{ number_format($portfolio['account']['annual_income'] ?? 0, 0) }}</dd>
                     </div>
                 </dl>
             </div>
@@ -47,15 +47,21 @@
                                 <th class="px-3 py-2">Value</th>
                                 <th class="px-3 py-2">Yield %</th>
                                 <th class="px-3 py-2">Monthly Income</th>
+                                <th class="px-3 py-2">Daily Change %</th>
                             </tr>
                         </thead>
                         <tbody>
-                            @foreach ($positions as $pos)
+                            @foreach ($portfolio['positions'] as $pos)
                                 <tr class="border-b">
-                                    <td class="px-3 py-2">{{ $pos['symbol'] }}</td>
-                                    <td class="px-3 py-2">${{ number_format($pos['value'], 0) }}</td>
-                                    <td class="px-3 py-2">{{ number_format($pos['yield'] * 100, 1) }}%</td>
-                                    <td class="px-3 py-2">${{ number_format($pos['monthly_income'], 0) }}</td>
+                                    <td class="px-3 py-2">{{ $pos['symbol'] ?? '' }}</td>
+                                    <td class="px-3 py-2">${{ number_format($pos['value'] ?? 0, 0) }}</td>
+                                    <td class="px-3 py-2">
+                                        {{ isset($pos['yield']) ? number_format($pos['yield'] * 100, 1) . '%' : 'n/a' }}
+                                    </td>
+                                    <td class="px-3 py-2">${{ number_format($pos['income'] ?? 0, 0) }}</td>
+                                    <td class="px-3 py-2">
+                                        {{ isset($pos['change']) ? $pos['change'] . '%' : 'n/a' }}
+                                    </td>
                                 </tr>
                             @endforeach
                         </tbody>
@@ -69,22 +75,60 @@
                 <dl class="grid grid-cols-2 gap-x-6 gap-y-4 text-sm text-gray-700">
                     <div>
                         <dt class="font-medium">3m Treasuries</dt>
-                        <dd>{{ number_format(($bench['treasury_3m'] ?? 0) * 100, 2) }}%</dd>
+                        <dd>{{ number_format(($portfolio['benchmarks']['treasury_3m'] ?? 0) * 100, 2) }}%</dd>
                     </div>
                     <div>
                         <dt class="font-medium">10y Treasuries</dt>
-                        <dd>{{ number_format(($bench['treasury_10y'] ?? 0) * 100, 2) }}%</dd>
+                        <dd>{{ number_format(($portfolio['benchmarks']['treasury_10y'] ?? 0) * 100, 2) }}%</dd>
                     </div>
                     <div>
                         <dt class="font-medium">Fed Funds</dt>
-                        <dd>{{ number_format(($bench['fed_funds'] ?? 0) * 100, 2) }}%</dd>
+                        <dd>{{ number_format(($portfolio['benchmarks']['fed_funds'] ?? 0) * 100, 2) }}%</dd>
                     </div>
                     <div>
                         <dt class="font-medium">Inflation</dt>
-                        <dd>{{ number_format(($bench['inflation'] ?? 0) * 100, 2) }}%</dd>
+                        <dd>{{ number_format(($portfolio['benchmarks']['inflation'] ?? 0) * 100, 2) }}%</dd>
                     </div>
                 </dl>
             </div>
+            {{-- Recent Executed Advice Transactions --}}
+            @if (!empty($portfolio['transactions']))
+                <div class="bg-white shadow-sm rounded-lg p-6">
+                    <h3 class="text-lg font-semibold mb-4">Recent Transactions</h3>
+                    <div class="overflow-x-auto">
+                        <table class="min-w-full text-sm text-left text-gray-700">
+                            <thead class="border-b text-gray-900 font-medium">
+                                <tr>
+                                    <th class="px-3 py-2">Date</th>
+                                    <th class="px-3 py-2">Action</th>
+                                    <th class="px-3 py-2">From</th>
+                                    <th class="px-3 py-2">To</th>
+                                    <th class="px-3 py-2">Amount</th>
+                                    <th class="px-3 py-2">Time Horizon</th>
+                                    <th class="px-3 py-2">Notes</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach ($portfolio['transactions'] as $tx)
+                                    <tr class="border-b">
+                                        <td class="px-3 py-2">{{ $tx['date'] }}</td>
+                                        <td class="px-3 py-2">{{ $tx['action'] }}</td>
+                                        <td class="px-3 py-2">{{ $tx['from_asset'] ?? '-' }}</td>
+                                        <td class="px-3 py-2">{{ $tx['to_asset'] ?? '-' }}</td>
+                                        <td class="px-3 py-2">
+                                            ${{ number_format($tx['amount'] ?? 0, 0) }}
+                                        </td>
+                                        <td class="px-3 py-2">{{ $tx['time_horizon'] ?? '-' }}</td>
+                                        <td class="px-3 py-2 text-xs text-gray-600">
+                                            {{ $tx['notes'] ?? '' }}
+                                        </td>
+                                    </tr>
+                                @endforeach
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            @endif
 
             {{-- AI Suggestions --}}
             <div class="bg-white shadow-sm rounded-lg p-6">

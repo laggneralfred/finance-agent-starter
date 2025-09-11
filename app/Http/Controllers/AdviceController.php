@@ -3,77 +3,68 @@
 namespace App\Http\Controllers;
 
 use Illuminate\Http\Request;
-use App\Services\AiSuggestor;
+use App\Services\BrokerServiceInterface;
 use App\Services\InsightPromptBuilder;
-use App\Services\{
-    AccountOverviewServiceInterface,
-    IncomeForecastServiceInterface,
-    BenchmarkServiceInterface,
-    GoalServiceInterface
-};
-use App\Models\PortfolioMonitor;
+use App\Services\AiSuggestor;
 use App\Models\AdviceLog;
+use App\Models\PortfolioMonitor;
 
 class AdviceController extends Controller
 {
-    protected AccountOverviewServiceInterface $account;
-    protected IncomeForecastServiceInterface $income;
-    protected BenchmarkServiceInterface $benchmarks;
-    protected GoalServiceInterface $goals;
-    protected InsightPromptBuilder $builder;
+    public function suggest(
+    Request $req,
+    BrokerServiceInterface $broker,
+    InsightPromptBuilder $builder,
+    AiSuggestor $ai
+) {
+    $presets    = config('services.presets', []);
+    $defaultKey = config('services.default', 'moderate');
 
-    public function __construct(
-        AccountOverviewServiceInterface $account,
-        IncomeForecastServiceInterface $income,
-        BenchmarkServiceInterface $benchmarks,
-        GoalServiceInterface $goals,
-        InsightPromptBuilder $builder
-    ) {
-        $this->account    = $account;
-        $this->income     = $income;
-        $this->benchmarks = $benchmarks;
-        $this->goals      = $goals;
-        $this->builder    = $builder;
+    // --- 1) Load broker + portfolio data ---
+    $acct      = cache()->remember('broker:acct', 60, fn() => $broker->accountOverview());
+    $positions = cache()->remember('broker:pos', 60, fn() => $broker->positions());
+    $cash      = cache()->remember('broker:cash', 60, fn() => $broker->cash());
+
+    // --- 2) Collect goals ---
+    $goals = array_filter([
+        $req->input('goal_1'),
+        $req->input('goal_2'),
+        $req->input('goal_3'),
+    ]);
+
+    // --- 3) Build enriched summary ---
+    $summary = $builder->build($acct, $positions, $cash, $goals);
+
+    // --- 3a) Extract JSON for Blade ---
+    $portfolioData = [];
+    if (preg_match('/AI_DATA_JSON_START(.*?)AI_DATA_JSON_END/s', $summary, $m)) {
+        $portfolioData = json_decode(trim($m[1]), true);
     }
 
-    public function suggest(Request $req, AiSuggestor $ai)
-    {
-        // --- 1) Build enriched AI summary ---
-        $summary = $this->builder->build();
+    // --- 4) Output mode ---
+    $asJson = $req->boolean('json', true);
 
-        // --- 2) Collect optional extra user goals ---
-        $extraGoals = array_filter([
-            $req->input('goal_1'),
-            $req->input('goal_2'),
-            $req->input('goal_3'),
-        ]);
+    // --- 5) Get AI suggestions ---
+    $out = $ai->suggest($summary, $asJson);
 
-        // --- 3) Decide output mode ---
-        $asJson = $req->boolean('json', true);
+    // --- 6) Save log record ---
+    AdviceLog::create([
+        'summary'     => $summary,
+        'acct'        => $acct,
+        'positions'   => $positions,
+        'cash'        => $cash,
+        'goals'       => $goals,
+        'suggestions' => $out,
+    ]);
 
-        // --- 4) Get AI suggestions ---
-        $out = $ai->suggest($summary, $asJson);
+    return view('advice.show', [
+        'portfolioText' => $summary,      // raw text version
+        'portfolio'     => $portfolioData, // decoded JSON for Blade
+        'suggestions'   => $out,
+        'asJson'        => $asJson,
+        'presets'       => $presets,
+        'defaultKey'    => $defaultKey,
+    ]);
+}
 
-        // --- 5) Save to advice_logs ---
-        AdviceLog::create([
-            'summary'     => $summary,
-            'goals'       => $extraGoals,
-            'suggestions' => $out,
-        ]);
-
-        // --- 6) Return to Blade view ---
-        return view('advice.show', [
-            'account'     => $this->account->getOverview(),
-            'income'      => $this->income->forecastMonthlyIncome(),
-            'positions'   => PortfolioMonitor::all()->map(fn($r) => [
-                'symbol'         => $r->ticker,
-                'value'          => $r->market_value,
-                'yield'          => $r->dividend_yield,
-                'monthly_income' => $r->monthly_income,
-            ]),
-            'bench'       => $this->benchmarks->getBenchmarks(),
-            'goals'       => array_merge($this->goals->getGoals(), ['extra' => $extraGoals]),
-            'suggestions' => $out,
-        ]);
-    }
 }
