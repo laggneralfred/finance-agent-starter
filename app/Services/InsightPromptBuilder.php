@@ -2,127 +2,171 @@
 
 namespace App\Services;
 
-use App\Models\PortfolioMonitor;
 use App\Models\AdviceTransaction;
 
 class InsightPromptBuilder
 {
     protected PolygonService $polygon;
+    protected FredService $fred;
 
-    public function __construct(PolygonService $polygon)
+    public function __construct(PolygonService $polygon, FredService $fred)
     {
         $this->polygon = $polygon;
+        $this->fred    = $fred;
     }
 
-    public function build(array $acct = [], array $positions = [], array $cash = [], array $goals = []): string
+    public function build(array $acct = [], array $positions = [], array $goals = []): string
     {
         $lines = [];
-        $json  = [
-            'account'      => [],
-            'positions'    => [],
+
+        // ---- 1) Normalize and de-duplicate positions (single source of truth) ----
+        $bySymbol = [];
+        foreach ($positions as $raw) {
+            $sym = strtoupper((string)($raw['symbol'] ?? $raw['ticker'] ?? ''));
+            if ($sym === '') {
+                continue;
+            }
+
+            $shares = isset($raw['shares']) ? (float)$raw['shares'] : null;
+            $price  = isset($raw['price'])  ? (float)$raw['price']  : 0.0;
+
+            // Prefer explicit 'value'; otherwise compute from shares * price
+            $value = isset($raw['value'])
+                ? (float)$raw['value']
+                : (($shares !== null) ? $shares * $price : 0.0);
+
+            $yield  = isset($raw['yield']) ? (float)$raw['yield']
+                     : (isset($raw['dividend_yield']) ? (float)$raw['dividend_yield'] : 0.0);
+
+            $income = isset($raw['income']) ? (float)$raw['income']
+                     : (isset($raw['monthly_income']) ? (float)$raw['monthly_income'] : 0.0);
+
+            $bySymbol[$sym] = [
+                'symbol' => $sym,
+                'shares' => $shares,
+                'price'  => $price,
+                'value'  => $value,
+                'yield'  => $yield,
+                'income' => $income,
+                'change' => null,
+            ];
+        }
+
+        // ---- 2) Live quotes (best-effort) ----
+        $quotes = [];
+        try {
+            $symbols = array_keys($bySymbol);
+            if (!empty($symbols)) {
+                $quotes = $this->polygon->quotes($symbols) ?? [];
+            }
+        } catch (\Throwable $e) {
+            $quotes = [];
+        }
+
+        foreach ($bySymbol as $sym => &$p) {
+            if (isset($quotes[$sym]['price'])) {
+                $p['price'] = (float)$quotes[$sym]['price'];
+                if ($p['shares'] !== null) {
+                    $p['value'] = $p['shares'] * $p['price'];
+                }
+            }
+            if (isset($quotes[$sym]['change_pct'])) {
+                $p['change'] = (float)$quotes[$sym]['change_pct'];
+            }
+        }
+        unset($p);
+
+        $positionsOut = array_values($bySymbol);
+
+        // ---- 3) Recompute account totals from positions (avoid stale $acct) ----
+        $portfolioValue = array_sum(array_map(fn($x) => (float)$x['value'], $positionsOut));
+        $cashValue      = isset($bySymbol['CASH']) ? (float)$bySymbol['CASH']['value'] : (float)($acct['cash'] ?? 0);
+        $monthlyIncome  = array_sum(array_map(fn($x) => (float)$x['income'], $positionsOut));
+        $annualIncome   = (float)($acct['annual_income'] ?? 0);
+        if ($annualIncome <= 0 && $monthlyIncome > 0) {
+            $annualIncome = $monthlyIncome * 12;
+        }
+
+        $risk = $acct['risk'] ?? 'moderate';
+
+        // ---- 4) Build lines & JSON scaffold ----
+        $json = [
+            'account'      => [
+                'equity'         => $portfolioValue, // show full portfolio value as "Total Equity"
+                'cash'           => $cashValue,
+                'monthly_income' => $monthlyIncome,
+                'annual_income'  => $annualIncome,
+                'portfolio_value'=> $portfolioValue,
+                'risk'           => $risk,
+            ],
+            'positions'    => $positionsOut,
             'benchmarks'   => [],
             'goals'        => $goals,
             'transactions' => [],
         ];
 
-        // --- Pull latest snapshot only ---
-        $latestDate = PortfolioMonitor::max('date');
-        $rows       = PortfolioMonitor::where('date', $latestDate)->get();
-
-        // --- Live quotes ---
-        $symbols = $rows->pluck('ticker')->toArray();
-        $quotes  = $this->polygon->quotes($symbols);
-
-        // --- Recalculate equity ---
-        $totalEquity = 0;
-        $cashValue   = $cash['available']
-            ?? $rows->where('ticker', 'CASH')->sum('market_value');
-
-        $positionsOut = [];
-        foreach ($rows as $row) {
-            $price  = $quotes[$row->ticker]['last'] ?? $row->price;
-            $change = $quotes[$row->ticker]['change_pct'] ?? null;
-
-            $marketValue = $row->shares ? ($row->shares * $price) : $row->market_value;
-            $totalEquity += $marketValue;
-
-            $positionsOut[] = [
-                'symbol' => $row->ticker,
-                'shares' => $row->shares,
-                'price'  => $price,
-                'value'  => $marketValue,
-                'yield'  => $row->dividend_yield,
-                'income' => $row->monthly_income,
-                'change' => $change,
-            ];
-        }
-
-        $totalEquity += $cashValue;
-
-        // --- Income forecast ---
-        $monthlyIncome = $rows->sum('monthly_income');
-        $annualIncome  = $rows->sum('annual_dividend');
-
-        // --- Account summary ---
+        // Account summary (after we computed clean totals)
         $lines[] = "Account summary:";
-        $lines[] = "- Total equity: $" . number_format($totalEquity, 2);
+        $lines[] = "- Total equity: $" . number_format($portfolioValue, 2);
         $lines[] = "- Cash available: $" . number_format($cashValue, 2);
-        $lines[] = "- Risk profile: " . ($acct['risk'] ?? 'moderate');
+        $lines[] = "- Risk profile: " . $risk;
         $lines[] = "- Monthly income forecast: $" . number_format($monthlyIncome, 0) . " (target: 1500–1600)";
         $lines[] = "- Annual income forecast: $" . number_format($annualIncome, 0);
 
-        $json['account'] = [
-            'equity'         => $totalEquity,
-            'cash'           => $cashValue,
-            'monthly_income' => $monthlyIncome,
-            'annual_income'  => $annualIncome,
-            'risk'           => $acct['risk'] ?? 'moderate',
-        ];
-
-        // --- Benchmarks (take from one row of latest date) ---
-        if ($bench = $rows->first()) {
-            $lines[] = "";
-            $lines[] = "Benchmarks:";
-            $lines[] = "- 3m Treasuries: " . number_format(($bench->treasury_3m ?? 0) * 100, 2) . "%";
-            $lines[] = "- 10y Treasuries: " . number_format(($bench->treasury_10y ?? 0) * 100, 2) . "%";
-            $lines[] = "- Fed Funds: " . number_format(($bench->fed_funds ?? 0) * 100, 2) . "%";
-            $lines[] = "- Inflation: " . number_format(($bench->inflation ?? 0) * 100, 2) . "%";
-
-            $json['benchmarks'] = [
-                'treasury_3m' => $bench->treasury_3m,
-                'treasury_10y'=> $bench->treasury_10y,
-                'fed_funds'   => $bench->fed_funds,
-                'inflation'   => $bench->inflation,
-            ];
-        }
-
-        // --- Positions ---
+        // Positions (for the prose section)
         $lines[] = "";
         $lines[] = "Positions (symbol | shares | last price | value | yield% | income | daily change%):";
         foreach ($positionsOut as $p) {
             $lines[] = sprintf(
-                "- %s | %s | $%s | $%s | %.1f%% | $%s | %s%%",
+                "- %s | %s | $%s | $%s | %.1f%% | $%s | %s",
                 $p['symbol'],
                 $p['shares'] ?? 'n/a',
-                number_format($p['price'], 2),
-                number_format($p['value'], 0),
-                ($p['yield'] ?? 0) * 100,
-                number_format($p['income'] ?? 0, 0),
-                $p['change'] ?? 'n/a'
+                number_format((float)$p['price'], 2),
+                number_format((float)$p['value'], 0),
+                ((float)$p['yield']) * 100,
+                number_format((float)$p['income'], 0),
+                isset($p['change']) ? (number_format((float)$p['change'], 2) . '%') : 'n/a'
             );
         }
-        $json['positions'] = $positionsOut;
 
-        // --- Goals ---
+        // ---- 5) Benchmarks (FRED) ----
+        try {
+            $treasury3m  = $this->fred->latest('DTB3');
+            $treasury10y = $this->fred->latest('DGS10');
+            $fedFunds    = $this->fred->latest('DFF');
+
+            // CPI YoY (best-effort)
+            $cpiLatest  = $this->fred->latest('CPIAUCSL');
+            $cpiYearAgo = $this->fred->latest('CPIAUCSL', now()->subYear()->toDateString());
+            $inflation  = ($cpiLatest && $cpiYearAgo) ? (($cpiLatest - $cpiYearAgo) / $cpiYearAgo) * 100 : null;
+        } catch (\Throwable $e) {
+            $treasury3m = $treasury10y = $fedFunds = $inflation = null;
+        }
+
+        $lines[] = "";
+        $lines[] = "Benchmarks:";
+        $lines[] = "- 3m Treasuries: " . number_format((float)($treasury3m ?? 0), 2) . "%";
+        $lines[] = "- 10y Treasuries: " . number_format((float)($treasury10y ?? 0), 2) . "%";
+        $lines[] = "- Fed Funds: " . number_format((float)($fedFunds ?? 0), 2) . "%";
+        $lines[] = "- Inflation (YoY): " . number_format((float)($inflation ?? 0), 2) . "%";
+
+        $json['benchmarks'] = [
+            'treasury_3m'  => $treasury3m !== null ? (float)$treasury3m  : null,
+            'treasury_10y' => $treasury10y !== null ? (float)$treasury10y : null,
+            'fed_funds'    => $fedFunds    !== null ? (float)$fedFunds    : null,
+            'inflation'    => $inflation   !== null ? (float)$inflation   : null,
+        ];
+
+        // ---- 6) Goals ----
         if (!empty($goals)) {
             $lines[] = "";
             $lines[] = "Goals:";
             foreach ($goals as $g) {
-                $lines[] = "- " . trim($g);
+                $lines[] = "- " . trim((string)$g);
             }
         }
 
-        // --- Advice Transactions (last 5) ---
+        // ---- 7) Recent Advice Transactions ----
         $recentTx = AdviceTransaction::latest('date')->take(5)->get();
         if ($recentTx->count() > 0) {
             $lines[] = "";
@@ -134,7 +178,7 @@ class InsightPromptBuilder
                     $tx->action,
                     $tx->from_asset ?? 'n/a',
                     $tx->to_asset ?? 'n/a',
-                    number_format($tx->amount ?? 0, 0),
+                    number_format((float)($tx->amount ?? 0), 0),
                     $tx->time_horizon ?? 'n/a',
                     $tx->notes ?? ''
                 );
@@ -143,14 +187,14 @@ class InsightPromptBuilder
                     'action'       => $tx->action,
                     'from_asset'   => $tx->from_asset,
                     'to_asset'     => $tx->to_asset,
-                    'amount'       => $tx->amount,
+                    'amount'       => $tx->amount !== null ? (float)$tx->amount : null,
                     'time_horizon' => $tx->time_horizon,
                     'notes'        => $tx->notes,
                 ];
             }
         }
 
-        // --- Attach JSON ---
+        // ---- 8) Attach JSON payload ----
         $lines[] = "";
         $lines[] = "AI_DATA_JSON_START";
         $lines[] = json_encode($json, JSON_PRETTY_PRINT);

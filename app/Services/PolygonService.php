@@ -3,118 +3,86 @@
 namespace App\Services;
 
 use Illuminate\Support\Facades\Http;
+use App\Support\SafeApi;
 
-class PolygonService implements BrokerServiceInterface
+class PolygonService
 {
-    protected string $baseUrl;
     protected string $apiKey;
+    protected string $baseUrl;
 
     public function __construct()
     {
-        $this->baseUrl = rtrim(config('services.polygon.base_url', 'https://api.polygon.io'), '/');
         $this->apiKey  = config('services.polygon.key');
+        $this->baseUrl = rtrim(config('services.polygon.base_url', 'https://api.polygon.io'), '/');
     }
 
-    public function accountOverview(): array
+    /**
+     * Single-symbol quote (wrapper around quotes()).
+     */
+    public function quote(string $symbol): array
     {
-        // Polygon doesn’t provide account info → simulate
-        return [
-            'equity' => 100000,
-            'risk'   => 'simulated',
-        ];
+        $all = $this->quotes([$symbol]);
+        return $all[$symbol] ?? [];
     }
 
-    public function positions(): array
+    /**
+     * Fetch last NBBO quotes for multiple symbols (⚠️ requires higher plan, free tier returns 403).
+     */
+    public function quotes(array $symbols): array
     {
-        $symbols   = ['AAPL', 'TSLA']; // example watchlist
-        $positions = [];
+        return SafeApi::call(function () use ($symbols) {
+            $results = [];
 
-        foreach ($symbols as $sym) {
-            $res = Http::get("{$this->baseUrl}/v2/aggs/ticker/{$sym}/prev", [
-                'apiKey' => $this->apiKey,
-            ]);
+            foreach ($symbols as $symbol) {
+                $resp = Http::get("{$this->baseUrl}/v2/last/nbbo/{$symbol}", [
+                    'apiKey' => $this->apiKey,
+                ]);
 
-            if ($res->failed()) {
-                $positions[] = [
-                    'symbol'        => $sym,
-                    'weight'        => 0,
-                    'unrealized_pct'=> 0,
-                    'last_price'    => null,
+                if ($resp->status() === 403) {
+                    // Free tier: return empty instead of crashing
+                    $results[$symbol] = [];
+                    continue;
+                }
+
+                $resp->throw();
+                $json = $resp->json();
+                $results[$symbol] = [
+                    'last'       => data_get($json, 'results.P', null),
+                    'change_pct' => data_get($json, 'results.changePercent', null),
                 ];
-                continue;
             }
 
-            $data = $res->json();
-
-            $positions[] = [
-                'symbol'        => $sym,
-                'weight'        => rand(10, 50), // simulate %
-                'unrealized_pct'=> rand(-10, 15), // simulate %
-                'last_price'    => $data['results'][0]['c'] ?? null,
-            ];
-        }
-
-        return $positions;
+            return $results;
+        }, [], 'Polygon Quotes');
     }
 
-    public function cash(): array
+    /**
+     * Fetch daily OHLCV aggregates (works on free tier).
+     */
+    public function dailyAggregates(string $symbol, string $from, string $to): array
     {
-        // Simulated for now
-        return ['available' => 10000];
-    }
-
-    public function orders(): array
-    {
-        // Polygon doesn’t provide order management → simulate
-        return [
-            ['id' => 1, 'symbol' => 'AAPL', 'action' => 'BUY',  'qty' => 5, 'status' => 'Simulated'],
-            ['id' => 2, 'symbol' => 'TSLA', 'action' => 'SELL', 'qty' => 2, 'status' => 'Simulated'],
-        ];
-    }
-
-    public function quotes(array $symbols = []): array
-    {
-        $symbols = $symbols ?: ['AAPL', 'TSLA'];
-        $quotes  = [];
-
-        foreach ($symbols as $sym) {
-            $res = Http::get("{$this->baseUrl}/v2/aggs/ticker/{$sym}/prev", [
+        return SafeApi::call(function () use ($symbol, $from, $to) {
+            $resp = Http::get("{$this->baseUrl}/v2/aggs/ticker/{$symbol}/range/1/day/{$from}/{$to}", [
                 'apiKey' => $this->apiKey,
-            ]);
+            ])->throw();
 
-            if ($res->failed()) {
-                $quotes[$sym] = ['last' => null, 'change_pct' => null];
-                continue;
-            }
-
-            $data = $res->json();
-            $c    = $data['results'][0]['c'] ?? null;
-            $o    = $data['results'][0]['o'] ?? null;
-
-            $quotes[$sym] = [
-                'last'       => $c,
-                'change_pct' => ($c && $o) ? round(($c - $o) / $o * 100, 2) : null,
-            ];
-        }
-
-        return $quotes;
+            return $resp->json('results') ?? [];
+        }, [], "Polygon dailyAggregates {$symbol}");
     }
-    protected function safeGet(string $url, array $params = []): ?array
-{
-    try {
-        $res = Http::timeout(5)->get($url, array_merge($params, [
-            'apiKey' => $this->apiKey,
-        ]));
 
-        if ($res->failed()) {
-            return null;
-        }
+    /**
+     * Recent dividends (works on free tier).
+     */
+    public function dividends(string $symbol): array
+    {
+        return SafeApi::call(function () use ($symbol) {
+            $resp = Http::get("{$this->baseUrl}/v3/reference/dividends", [
+                'apiKey' => $this->apiKey,
+                'ticker' => $symbol,
+                'limit'  => 5,
+            ])->throw();
 
-        return $res->json();
-    } catch (\Throwable $e) {
-        logger()->warning("Polygon API error: " . $e->getMessage());
-        return null;
+            return $resp->json('results') ?? [];
+        }, [], "Polygon dividends {$symbol}");
     }
-}
-
 }

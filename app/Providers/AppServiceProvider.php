@@ -48,6 +48,10 @@ class AppServiceProvider extends ServiceProvider
         $this->app->bind(IncomeForecastServiceInterface::class, DatabaseIncomeForecastService::class);
         $this->app->bind(BenchmarkServiceInterface::class, DatabaseBenchmarkService::class);
         $this->app->bind(GoalServiceInterface::class, ConfigGoalService::class);
+        // --- FRED Service binding ---
+        $this->app->singleton(\App\Services\FredService::class, function ($app) {
+            return new \App\Services\FredService(config('services.fred.key'));
+        });
 
         // --- Optional: Safe binding for PolygonService directly ---
         $this->app->bind(PolygonService::class, function () {

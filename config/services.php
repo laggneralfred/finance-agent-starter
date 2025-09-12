@@ -120,5 +120,5 @@ TXT,
     'fred' => [
         'key' => env('FRED_API_KEY'),
     ],
-
+    'initial_investment' => env('INITIAL_INVESTMENT', 0),
 ];
